@@ -1,0 +1,78 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  app:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm audit --omit=dev --audit-level=high
+
+  policy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Conftest policy tests
+        run: |
+          docker run --rm -v "$PWD:/project" openpolicyagent/conftest:v0.56.0 \
+            test /project/kubernetes/deployment.yaml --policy /project/policy/conftest
+          if docker run --rm -v "$PWD:/project" openpolicyagent/conftest:v0.56.0 \
+            test /project/policy/conftest/fixtures/insecure-deployment.yaml --policy /project/policy/conftest; then
+            echo "conftest accepted an insecure deployment" >&2
+            exit 1
+          fi
+      - name: Kyverno validation policies
+        run: |
+          docker run --rm -v "$PWD:/work" ghcr.io/kyverno/kyverno-cli:v1.13.2 \
+            apply /work/policy/kyverno/validate --resource /work/kubernetes/deployment.yaml
+          if docker run --rm -v "$PWD:/work" ghcr.io/kyverno/kyverno-cli:v1.13.2 \
+            apply /work/policy/kyverno/validate --resource /work/policy/kyverno/fixtures/insecure-pod.yaml; then
+            echo "kyverno accepted an insecure pod" >&2
+            exit 1
+          fi
+      - name: Kubernetes schema
+        run: |
+          docker run --rm -v "$PWD:/work" ghcr.io/yannh/kubeconform:v0.6.7 \
+            -strict -ignore-missing-schemas -summary /work/kubernetes/deployment.yaml
+      - name: Actionlint
+        run: |
+          docker run --rm -v "$PWD:/repo" --workdir /repo rhysd/actionlint:latest -color
+      - name: Shellcheck
+        run: shellcheck scripts/*.sh
+
+  container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build -t devsecops-supply-chain:ci ./app
+      - name: Hadolint
+        uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: app/Dockerfile
+      - name: Trivy config scan
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: config
+          scan-ref: .
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+          format: table
