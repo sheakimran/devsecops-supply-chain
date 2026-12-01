@@ -64,7 +64,7 @@ jobs:
       - name: Build image
         run: docker build -t devsecops-supply-chain:ci ./app
       - name: Hadolint
-        uses: hadolint/hadolint-action@v3.1.0
+        uses: hadolint/hadolint-action@v3.5.0
         with:
           dockerfile: app/Dockerfile
       - name: Trivy config scan
